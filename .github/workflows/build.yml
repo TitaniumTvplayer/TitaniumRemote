@@ -44,70 +44,90 @@ jobs:
 
           if [ ! -f src/settings.gradle ] && [ ! -f src/settings.gradle.kts ]; then
             echo "ERROR: no full Android project found."
-            ls -R src | head -50
+            ls -R src | head -80
             exit 1
           fi
 
+          echo "Project files:"
           ls src
 
-      # Fix subtitle language property compatibility.
+      # Find subtitle source files recursively.
       - name: Fix subtitle language reference
         run: |
           python3 - <<'PY'
           import re
           from pathlib import Path
 
-          root = Path("src/app/src/main/java")
+          root = Path("src")
 
-          files = list(root.rglob("SubDl.kt"))
-          if not files:
-              raise SystemExit("ERROR: SubDl.kt not found")
+          players = list(root.rglob("PlayerActivity.kt"))
 
-          player_files = list(root.rglob("PlayerActivity.kt"))
-          if not player_files:
+          if not players:
               raise SystemExit("ERROR: PlayerActivity.kt not found")
 
-          sub_file = files[0]
-          player_file = player_files[0]
-
-          sub = sub_file.read_text(encoding="utf-8")
+          player_file = players[0]
           player = player_file.read_text(encoding="utf-8")
 
-          match = re.search(
-              r'data\s+class\s+Sub\s*\((.*?)\n\s*\)',
-              sub,
-              re.S
-          )
+          print("PlayerActivity:", player_file)
 
-          if not match:
-              raise SystemExit("ERROR: Could not identify SubDl.Sub properties")
+          sources = list(root.rglob("*.kt"))
+          subtitle_class = None
+          subtitle_properties = None
 
-          properties = match.group(1)
+          for f in sources:
+              content = f.read_text(encoding="utf-8")
 
-          has_lang = bool(re.search(r'\bval\s+lang\b', properties))
-          has_language = bool(re.search(r'\bval\s+language\b', properties))
+              match = re.search(
+                  r'\bdata\s+class\s+Sub\s*\((.*?)\)',
+                  content,
+                  re.S
+              )
 
-          if has_lang:
-              print("Subtitle property 'lang' already exists.")
+              if match:
+                  subtitle_class = f
+                  subtitle_properties = match.group(1)
+                  break
 
-          elif has_language:
-              extension = """
+          if subtitle_class is None:
+              print("WARNING: Subtitle Sub class not found.")
+              print("Skipping automatic language patch.")
+              print("The Kotlin compiler will report any remaining error.")
+          else:
+              print("Subtitle class:", subtitle_class)
+
+              props = subtitle_properties
+
+              has_lang = bool(
+                  re.search(r'\bval\s+lang\b', props)
+              )
+
+              has_language = bool(
+                  re.search(r'\bval\s+language\b', props)
+              )
+
+              if has_lang:
+                  print("OK: lang property already exists.")
+
+              elif has_language:
+                  alias = """
           
-          // Compatibility alias for subtitle language.
-          private val SubDl.Sub.lang: String
+          // Subtitle language compatibility alias.
+          private val SubDl.Sub.lang
               get() = this.language
           """
 
-              if "private val SubDl.Sub.lang:" not in player:
-                  player += "\n" + extension
-                  player_file.write_text(player, encoding="utf-8")
+                  if "private val SubDl.Sub.lang" not in player:
+                      player += "\n" + alias
+                      player_file.write_text(
+                          player,
+                          encoding="utf-8"
+                      )
 
-              print("Added compatibility alias: lang -> language")
+                  print("Added language compatibility alias.")
 
-          else:
-              raise SystemExit(
-                  "ERROR: SubDl.Sub has neither lang nor language property."
-              )
+              else:
+                  print("WARNING: Neither lang nor language exists.")
+                  print("No automatic source modification performed.")
 
           PY
 
@@ -115,7 +135,8 @@ jobs:
       - name: Add dependencies
         run: |
           python3 - <<'PY'
-          import re, os
+          import re
+          import os
 
           deps = [
               "com.google.android.gms:play-services-mlkit-text-recognition:19.0.1",
@@ -124,7 +145,10 @@ jobs:
               "androidx.media3:media3-ui:1.4.1",
           ]
 
-          for name in ("src/app/build.gradle", "src/app/build.gradle.kts"):
+          for name in (
+              "src/app/build.gradle",
+              "src/app/build.gradle.kts"
+          ):
               if not os.path.exists(name):
                   continue
 
@@ -134,8 +158,8 @@ jobs:
               for dep in deps:
                   artifact = dep.rsplit(":", 1)[0]
 
-                  if (artifact + ":") in s:
-                      print("already present:", artifact)
+                  if artifact + ":" in s:
+                      print("Already present:", artifact)
                       continue
 
                   line = (
@@ -153,10 +177,10 @@ jobs:
 
                   if n == 0:
                       raise SystemExit(
-                          "no dependencies block found in " + name
+                          "No dependencies block found in " + name
                       )
 
-                  print("added", dep)
+                  print("Added:", dep)
 
               open(name, "w", encoding="utf-8").write(s)
               break
@@ -168,12 +192,15 @@ jobs:
       - name: Patch AndroidManifest
         run: |
           python3 - <<'PY'
-          import re, os
+          import re
+          import os
 
           path = "src/app/src/main/AndroidManifest.xml"
 
           if not os.path.exists(path):
-              raise SystemExit("AndroidManifest.xml not found")
+              raise SystemExit(
+                  "AndroidManifest.xml not found at " + path
+              )
 
           s = open(path, encoding="utf-8").read()
 
@@ -184,12 +211,16 @@ jobs:
                   s,
                   count=1
               )
-              print("added INTERNET permission")
+              print("Added INTERNET permission")
 
-          app_tag = re.search(r"<application\b[^>]*>", s, re.S)
+          app_tag = re.search(
+              r"<application\b[^>]*>",
+              s,
+              re.S
+          )
 
           if not app_tag:
-              raise SystemExit("no <application> tag")
+              raise SystemExit("No application tag found")
 
           if "usesCleartextTraffic" not in app_tag.group(0):
               s = re.sub(
@@ -198,7 +229,13 @@ jobs:
                   s,
                   count=1
               )
-              print("added usesCleartextTraffic")
+              print("Added usesCleartextTraffic")
+
+          if "networkSecurityConfig" in app_tag.group(0):
+              print(
+                  "WARNING: Check networkSecurityConfig "
+                  "for cleartext IPTV support."
+              )
 
           if "PlayerActivity" not in s:
               act = '''    <activity
@@ -209,7 +246,12 @@ jobs:
                   android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
           '''
-              s = s.replace("</application>", act + "</application>", 1)
+              s = s.replace(
+                  "</application>",
+                  act + "</application>",
+                  1
+              )
+              print("Registered PlayerActivity")
 
           if "com.titanium.remote.togo.ToGoActivity" not in s:
               togo = '''    <activity
@@ -231,16 +273,23 @@ jobs:
                   </intent-filter>
               </activity-alias>
           '''
-              s = s.replace("</application>", togo + "</application>", 1)
+              s = s.replace(
+                  "</application>",
+                  togo + "</application>",
+                  1
+              )
+              print("Registered Titanium To Go")
 
           open(path, "w", encoding="utf-8").write(s)
           PY
 
-          grep -n "PlayerActivity\|ToGo\|usesCleartextTraffic\|INTERNET" src/app/src/main/AndroidManifest.xml
+          grep -nE "PlayerActivity|ToGo|usesCleartextTraffic|INTERNET" \
+            src/app/src/main/AndroidManifest.xml
 
       - name: Show Android config
         run: |
-          grep -nE "compileSdk|minSdk|targetSdk|namespace|minifyEnabled|isMinifyEnabled" src/app/build.gradle* || true
+          grep -nE "compileSdk|minSdk|targetSdk|namespace|minifyEnabled|isMinifyEnabled" \
+            src/app/build.gradle* || true
 
       - uses: actions/setup-java@v4
         with:
