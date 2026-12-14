@@ -44,43 +44,91 @@ jobs:
 
           ls src
 
-      # Add text recognition dependency if missing.
-      - name: Add text-recognition dependency
+      # Add the extra libraries if missing: text recognition (import from image) and Media3 (play on the phone).
+      - name: Add dependencies
         run: |
           python3 - <<'PY'
           import re, os
 
-          dep = "com.google.android.gms:play-services-mlkit-text-recognition:19.0.1"
+          deps = [
+              "com.google.android.gms:play-services-mlkit-text-recognition:19.0.1",
+              "androidx.media3:media3-exoplayer:1.4.1",
+              "androidx.media3:media3-exoplayer-hls:1.4.1",
+              "androidx.media3:media3-ui:1.4.1",
+          ]
 
           for name in ("src/app/build.gradle", "src/app/build.gradle.kts"):
               if not os.path.exists(name):
                   continue
 
               s = open(name, encoding="utf-8").read()
+              kts = name.endswith(".kts")
 
-              if "play-services-mlkit-text-recognition" in s:
-                  print("already present in", name)
-                  break
+              for dep in deps:
+                  artifact = dep.rsplit(":", 1)[0]
+                  if (artifact + ":") in s:
+                      print("already present:", artifact)
+                      continue
+                  line = ('    implementation("%s")' if kts else "    implementation '%s'") % dep
+                  s, n = re.subn(
+                      r"(?m)^dependencies\s*\{",
+                      lambda m: m.group(0) + "\n" + line,
+                      s,
+                      count=1
+                  )
+                  if n == 0:
+                      raise SystemExit("no dependencies block found in " + name)
+                  print("added", dep)
 
-              line = ('    implementation("%s")' if name.endswith(".kts")
-                      else "    implementation '%s'") % dep
-
-              s2, n = re.subn(
-                  r"(?m)^dependencies\s*\{",
-                  lambda m: m.group(0) + "\n" + line,
-                  s,
-                  count=1
-              )
-
-              if n == 0:
-                  raise SystemExit("no dependencies block found in " + name)
-
-              open(name, "w", encoding="utf-8").write(s2)
-              print("added to", name)
+              open(name, "w", encoding="utf-8").write(s)
               break
           else:
               raise SystemExit("app/build.gradle not found")
           PY
+
+      # Register PlayerActivity, make sure INTERNET is declared, and allow http:// streams (most IPTV servers are not https).
+      - name: Patch AndroidManifest
+        run: |
+          python3 - <<'PY'
+          import re, os
+
+          path = "src/app/src/main/AndroidManifest.xml"
+          if not os.path.exists(path):
+              raise SystemExit("AndroidManifest.xml not found at " + path)
+          s = open(path, encoding="utf-8").read()
+
+          if "android.permission.INTERNET" not in s:
+              s = re.sub(r"<application\b",
+                         '<uses-permission android:name="android.permission.INTERNET" />\n    <application',
+                         s, count=1)
+              print("added INTERNET permission")
+
+          app_tag = re.search(r"<application\b[^>]*>", s, re.S)
+          if not app_tag:
+              raise SystemExit("no <application> tag in the manifest")
+          if "usesCleartextTraffic" not in app_tag.group(0):
+              s = re.sub(r"<application\b", '<application android:usesCleartextTraffic="true"', s, count=1)
+              print("added usesCleartextTraffic")
+          if "networkSecurityConfig" in app_tag.group(0):
+              print("NOTE: the manifest has a networkSecurityConfig; it must allow cleartext for the IPTV hosts")
+
+          if "PlayerActivity" not in s:
+              act = ('    <activity\n'
+                     '        android:name="com.titanium.remote.PlayerActivity"\n'
+                     '        android:exported="false"\n'
+                     '        android:screenOrientation="sensorLandscape"\n'
+                     '        android:supportsPictureInPicture="true"\n'
+                     '        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode"\n'
+                     '        android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />\n')
+              s = s.replace("</application>", act + "</application>", 1)
+              print("registered PlayerActivity")
+
+          open(path, "w", encoding="utf-8").write(s)
+          PY
+          grep -n "PlayerActivity\|usesCleartextTraffic\|INTERNET" src/app/src/main/AndroidManifest.xml
+
+      - name: Show Android config (Media3 1.4 needs compileSdk 34+, minSdk 21+)
+        run: grep -nE "compileSdk|minSdk|targetSdk|namespace|minifyEnabled|isMinifyEnabled" src/app/build.gradle* || true
 
       - uses: actions/setup-java@v4
         with:
