@@ -1,20 +1,26 @@
 name: Build APK
+
 on:
   push:
     paths:
       - '**.zip'
       - '.github/workflows/**'
   workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # Unpacks EVERY zip in the repo, oldest first: the full project first, then each patch on top of it.
-      - name: Unpack all zips in order (full project, then patches)
+      # Unpack every zip in order: full project first, then patches.
+      - name: Unpack all zips in order
         run: |
           mkdir -p src
           git log --diff-filter=AM --name-only --reverse --pretty=format: -- '*.zip' \
@@ -29,30 +35,46 @@ jobs:
               fi
               cp -a "$t"/. src/
             done
+
           if [ ! -f src/settings.gradle ] && [ ! -f src/settings.gradle.kts ]; then
-            echo "ERROR: no full Android project found. Upload the full project zip (the one containing settings.gradle and app/) once, then patches on top."
+            echo "ERROR: no full Android project found."
             ls -R src | head -50
             exit 1
           fi
+
           ls src
 
-      # Text recognition (import server details from an image) needs this library.
+      # Add text recognition dependency if missing.
       - name: Add text-recognition dependency
         run: |
           python3 - <<'PY'
           import re, os
+
           dep = "com.google.android.gms:play-services-mlkit-text-recognition:19.0.1"
+
           for name in ("src/app/build.gradle", "src/app/build.gradle.kts"):
               if not os.path.exists(name):
                   continue
+
               s = open(name, encoding="utf-8").read()
+
               if "play-services-mlkit-text-recognition" in s:
                   print("already present in", name)
                   break
-              line = ('    implementation("%s")' if name.endswith(".kts") else "    implementation '%s'") % dep
-              s2, n = re.subn(r"(?m)^dependencies\s*\{", lambda m: m.group(0) + "\n" + line, s, count=1)
+
+              line = ('    implementation("%s")' if name.endswith(".kts")
+                      else "    implementation '%s'") % dep
+
+              s2, n = re.subn(
+                  r"(?m)^dependencies\s*\{",
+                  lambda m: m.group(0) + "\n" + line,
+                  s,
+                  count=1
+              )
+
               if n == 0:
-                  raise SystemExit("no dependencies { block found in " + name)
+                  raise SystemExit("no dependencies block found in " + name)
+
               open(name, "w", encoding="utf-8").write(s2)
               print("added to", name)
               break
@@ -75,13 +97,17 @@ jobs:
           echo "" >> src/gradle.properties
           echo "kotlin.jvm.target.validation.mode=warning" >> src/gradle.properties
 
-      - name: Build release + debug APK
+      # Build RELEASE APK only.
+      - name: Build release APK
         working-directory: src
-        run: gradle assembleRelease assembleDebug --no-daemon
+        run: gradle assembleRelease --no-daemon
 
-      - uses: actions/upload-artifact@v4
+      # Publish APK directly to GitHub Releases.
+      - name: Publish Release APK
+        uses: softprops/action-gh-release@v2
         with:
-          name: TitaniumRemote-APK
-          path: |
-            src/app/build/outputs/apk/release/app-release.apk
-            src/app/build/outputs/apk/debug/app-debug.apk
+          tag_name: apk-${{ github.run_number }}-${{ github.run_attempt }}
+          name: TitaniumRemote Release ${{ github.run_number }}
+          files: src/app/build/outputs/apk/release/app-release.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: true
