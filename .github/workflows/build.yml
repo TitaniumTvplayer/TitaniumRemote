@@ -20,12 +20,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Apply full projects first, patches afterwards,
-      # and subtitle fix patches last.
+      # Unpack base project first, patches next, subtitle fix last.
       - name: Unpack all zips in correct order
         run: |
           python3 - <<'PY'
-          import os
           import subprocess
           import zipfile
           import tempfile
@@ -35,13 +33,13 @@ jobs:
           root = Path("src")
           root.mkdir(exist_ok=True)
 
-          raw = subprocess.check_output(
+          tracked = subprocess.check_output(
               ["git", "ls-files", "-z", "--", "*.zip"]
           ).decode().split("\0")
 
           archives = []
 
-          for name in filter(None, raw):
+          for name in filter(None, tracked):
               p = Path(name)
               if not p.is_file():
                   continue
@@ -56,86 +54,83 @@ jobs:
                       if not n.endswith("/")
                   ]
 
+              paths = [PurePosixPath(n) for n in names]
+
               has_settings = any(
-                  PurePosixPath(n).name in
-                  ("settings.gradle", "settings.gradle.kts")
-                  for n in names
+                  x.name in ("settings.gradle", "settings.gradle.kts")
+                  for x in paths
               )
 
-              has_subtitle_fix = (
-                  any(PurePosixPath(n).name == "SubDl.kt" for n in names)
-                  and
-                  any(PurePosixPath(n).name == "PlayerActivity.kt" for n in names)
+              has_subtitle = (
+                  any(x.name == "SubDl.kt" for x in paths)
+                  and any(x.name == "PlayerActivity.kt" for x in paths)
               )
 
-              if has_settings:
-                  category = 0
-              elif has_subtitle_fix:
-                  category = 2
-              else:
-                  category = 1
+              category = 0 if has_settings else (2 if has_subtitle else 1)
 
-              archives.append((category, timestamp, name, names))
+              archives.append((category, timestamp, name))
 
           archives.sort(key=lambda x: (x[0], x[1], x[2]))
 
           if not archives:
-              raise SystemExit("ERROR: No ZIP files found in repository.")
+              raise SystemExit("ERROR: No tracked ZIP files found.")
 
-          for category, timestamp, name, names in archives:
-              print("Applying:", name)
+          for category, timestamp, name in archives:
+              print("Applying ZIP:", name)
 
               with tempfile.TemporaryDirectory() as td:
                   temp = Path(td)
 
                   with zipfile.ZipFile(name) as z:
                       for info in z.infolist():
-                          target = (temp / info.filename).resolve()
-                          if not target.is_relative_to(temp.resolve()):
+                          path = PurePosixPath(info.filename)
+
+                          if path.is_absolute() or ".." in path.parts:
                               raise SystemExit("Unsafe ZIP path: " + info.filename)
+
                       z.extractall(temp)
 
+                  names = [
+                      n for n in zipfile.ZipFile(name).namelist()
+                      if not n.endswith("/")
+                  ]
+
+                  paths = [PurePosixPath(n) for n in names]
+
                   settings = next(
-                      (n for n in names if PurePosixPath(n).name in
-                       ("settings.gradle", "settings.gradle.kts")),
+                      (p for p in paths if p.name in (
+                          "settings.gradle",
+                          "settings.gradle.kts"
+                      )),
                       None
                   )
 
                   if settings:
-                      parts = PurePosixPath(settings).parts[:-1]
+                      prefix = settings.parts[:-1]
+
+                  elif any("remote_patch" in p.parts for p in paths):
+                      first = next(
+                          p for p in paths if "remote_patch" in p.parts
+                      )
+                      index = first.parts.index("remote_patch")
+                      prefix = first.parts[:index + 1]
+
                   else:
-                      remote_patch = next(
-                          (i for n in names
-                           for i, part in enumerate(PurePosixPath(n).parts)
-                           if part == "remote_patch"),
+                      app_file = next(
+                          (p for p in paths if "app" in p.parts),
                           None
                       )
 
-                      if remote_patch is not None:
-                          first = next(
-                              n for n in names
-                              if "remote_patch" in PurePosixPath(n).parts
-                          )
-                          parts = PurePosixPath(first).parts[:remote_patch + 1]
-                      else:
-                          app_entry = next(
-                              (n for n in names
-                               if "app" in PurePosixPath(n).parts),
-                              None
-                          )
+                      if app_file is None:
+                          print("Skipping ZIP without Android project:", name)
+                          continue
 
-                          if app_entry is None:
-                              print("Skipping ZIP without Android app:", name)
-                              continue
+                      prefix = app_file.parts[:app_file.parts.index("app")]
 
-                          app_parts = PurePosixPath(app_entry).parts
-                          index = app_parts.index("app")
-                          parts = app_parts[:index]
-
-                  source = temp.joinpath(*parts)
+                  source = temp.joinpath(*prefix)
 
                   if not source.is_dir():
-                      raise SystemExit("Cannot locate ZIP project root: " + name)
+                      raise SystemExit("Cannot locate ZIP root: " + name)
 
                   shutil.copytree(source, root, dirs_exist_ok=True)
 
@@ -143,22 +138,19 @@ jobs:
               (root / "settings.gradle").exists()
               or (root / "settings.gradle.kts").exists()
           ):
-              raise SystemExit("ERROR: Android project not found.")
+              raise SystemExit("ERROR: Full Android project not found.")
 
-          print("ZIP merge completed successfully.")
+          print("All ZIP files applied successfully.")
           PY
 
-          echo "Project files:"
-          ls src
-
-      # Verify and repair the actual SubDl.Sub language property.
-      - name: Fix subtitle language reference
+      # Verify subtitle source files and language property.
+      - name: Verify subtitle language
         run: |
           python3 - <<'PY'
           import re
           from pathlib import Path
 
-          root = Path("src/app/src/main")
+          root = Path("src")
 
           players = list(root.rglob("PlayerActivity.kt"))
           subtitles = list(root.rglob("SubDl.kt"))
@@ -189,47 +181,20 @@ jobs:
           )
 
           if not match:
+              raise SystemExit("ERROR: SubDl.Sub class not found.")
+
+          if not re.search(r'\bval\s+lang\s*:', match.group(1)):
               raise SystemExit(
-                  "ERROR: Cannot identify SubDl.Sub declaration."
+                  "ERROR: SubDl.Sub does not contain val lang."
               )
 
-          props = match.group(1)
-
-          has_lang = bool(
-              re.search(r'\bval\s+lang\s*:', props)
-          )
-
-          has_language = bool(
-              re.search(r'\bval\s+language\s*:', props)
-          )
-
-          if has_lang:
-              print("OK: SubDl.Sub.lang exists.")
-
-          elif has_language:
-              alias = """
-          
-          // Compatibility property for PlayerActivity.
-          private val SubDl.Sub.lang: String
-              get() = this.language
-          """
-
-              if "private val SubDl.Sub.lang" not in player:
-                  player += "\n" + alias
-                  player_file.write_text(player, encoding="utf-8")
-
-              print("Added lang compatibility property.")
-
-          else:
-              raise SystemExit(
-                  "ERROR: SubDl.Sub has neither lang nor language. "
-                  "Check the subtitle patch ZIP."
-              )
+          if ".lang" in player:
+              print("OK: PlayerActivity language references found.")
 
           print("Subtitle language validation passed.")
           PY
 
-      # Add required dependencies if missing.
+      # Add required libraries if missing.
       - name: Add dependencies
         run: |
           python3 - <<'PY'
@@ -291,14 +256,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import re
-          import os
+          from pathlib import Path
 
-          path = "src/app/src/main/AndroidManifest.xml"
+          path = Path("src/app/src/main/AndroidManifest.xml")
 
-          if not os.path.exists(path):
-              raise SystemExit("AndroidManifest.xml not found")
+          if not path.exists():
+              raise SystemExit("AndroidManifest.xml not found.")
 
-          s = open(path, encoding="utf-8").read()
+          s = path.read_text(encoding="utf-8")
 
           if "android.permission.INTERNET" not in s:
               s = re.sub(
@@ -308,14 +273,10 @@ jobs:
                   count=1
               )
 
-          app_tag = re.search(
-              r"<application\b[^>]*>",
-              s,
-              re.S
-          )
+          app_tag = re.search(r"<application\b[^>]*>", s, re.S)
 
           if not app_tag:
-              raise SystemExit("No application tag found")
+              raise SystemExit("No application tag found.")
 
           if "usesCleartextTraffic" not in app_tag.group(0):
               s = re.sub(
@@ -358,7 +319,7 @@ jobs:
           '''
               s = s.replace("</application>", togo + "</application>", 1)
 
-          open(path, "w", encoding="utf-8").write(s)
+          path.write_text(s, encoding="utf-8")
           print("AndroidManifest updated.")
           PY
 
