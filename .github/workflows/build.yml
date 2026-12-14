@@ -86,7 +86,7 @@ jobs:
               raise SystemExit("app/build.gradle not found")
           PY
 
-      # Register PlayerActivity, make sure INTERNET is declared, and allow http:// streams (most IPTV servers are not https).
+      # Register PlayerActivity and Titanium To Go, make sure INTERNET is declared, and allow http:// streams (most IPTV servers are not https).
       - name: Patch AndroidManifest
         run: |
           python3 - <<'PY'
@@ -123,9 +123,31 @@ jobs:
               s = s.replace("</application>", act + "</application>", 1)
               print("registered PlayerActivity")
 
+          # Titanium To Go: the screen itself, plus its own launcher icon (alias).
+          if "com.titanium.remote.togo.ToGoActivity" not in s:
+              togo = ('    <activity\n'
+                      '        android:name="com.titanium.remote.togo.ToGoActivity"\n'
+                      '        android:exported="false"\n'
+                      '        android:taskAffinity="com.titanium.remote.togo"\n'
+                      '        android:screenOrientation="portrait"\n'
+                      '        android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode"\n'
+                      '        android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />\n'
+                      '    <activity-alias\n'
+                      '        android:name="com.titanium.remote.ToGoLauncher"\n'
+                      '        android:targetActivity="com.titanium.remote.togo.ToGoActivity"\n'
+                      '        android:label="Titanium To Go"\n'
+                      '        android:exported="true">\n'
+                      '        <intent-filter>\n'
+                      '            <action android:name="android.intent.action.MAIN" />\n'
+                      '            <category android:name="android.intent.category.LAUNCHER" />\n'
+                      '        </intent-filter>\n'
+                      '    </activity-alias>\n')
+              s = s.replace("</application>", togo + "</application>", 1)
+              print("registered ToGoActivity")
+
           open(path, "w", encoding="utf-8").write(s)
           PY
-          grep -n "PlayerActivity\|usesCleartextTraffic\|INTERNET" src/app/src/main/AndroidManifest.xml
+          grep -n "PlayerActivity\|ToGo\|usesCleartextTraffic\|INTERNET" src/app/src/main/AndroidManifest.xml
 
       - name: Show Android config (Media3 1.4 needs compileSdk 34+, minSdk 21+)
         run: grep -nE "compileSdk|minSdk|targetSdk|namespace|minifyEnabled|isMinifyEnabled" src/app/build.gradle* || true
