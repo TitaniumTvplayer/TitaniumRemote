@@ -300,7 +300,7 @@ jobs:
               togo = '''    <activity
                   android:name="com.titanium.remote.togo.ToGoActivity"
                   android:exported="false"
-                  android:screenOrientation="portrait"
+                  android:screenOrientation="sensorLandscape"
                   android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
           '''
