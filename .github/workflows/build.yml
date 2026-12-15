@@ -300,21 +300,9 @@ jobs:
               togo = '''    <activity
                   android:name="com.titanium.remote.togo.ToGoActivity"
                   android:exported="false"
-                  android:taskAffinity="com.titanium.remote.togo"
                   android:screenOrientation="portrait"
                   android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode"
                   android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
-
-              <activity-alias
-                  android:name="com.titanium.remote.ToGoLauncher"
-                  android:targetActivity="com.titanium.remote.togo.ToGoActivity"
-                  android:label="Titanium To Go"
-                  android:exported="true">
-                  <intent-filter>
-                      <action android:name="android.intent.action.MAIN" />
-                      <category android:name="android.intent.category.LAUNCHER" />
-                  </intent-filter>
-              </activity-alias>
           '''
               s = s.replace("</application>", togo + "</application>", 1)
 
