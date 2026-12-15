@@ -349,12 +349,18 @@ jobs:
         working-directory: src
         run: gradle assembleRelease --no-daemon
 
+      # Name the APK after the release ("TitaniumRemote Release N" -> TitaniumRemote-Release-N.apk).
+      - name: Rename APK
+        run: |
+          cp src/app/build/outputs/apk/release/app-release.apk \
+             "TitaniumRemote-Release-${{ github.run_number }}.apk"
+
       # Publish APK directly to GitHub Releases.
       - name: Publish Release APK
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-${{ github.run_number }}-${{ github.run_attempt }}
           name: TitaniumRemote Release ${{ github.run_number }}
-          files: src/app/build/outputs/apk/release/app-release.apk
+          files: TitaniumRemote-Release-${{ github.run_number }}.apk
           generate_release_notes: true
           fail_on_unmatched_files: true
