@@ -73,6 +73,15 @@ jobs:
                   (category, version, timestamp, name)
               )
 
+          # All-in-one mode: if an *AllInOne* ZIP is tracked, it already contains the
+          # fully merged project, so only the newest one is used and every older
+          # base/patch ZIP is ignored.
+          allinone = [x for x in archives if "allinone" in x[3].lower()]
+          if allinone:
+              allinone.sort(key=lambda x: (x[2], x[3]))
+              archives = [allinone[-1]]
+              print("All-in-one source found, using only:", archives[0][3])
+
           archives.sort(
               key=lambda x: (x[0], x[1], x[2], x[3])
           )
@@ -235,6 +244,13 @@ jobs:
               raise SystemExit(
                   "ERROR: Full Android project not found."
               )
+
+          if not togo_applied and (
+              root / "app" / "src" / "main" / "java" / "com" / "titanium"
+              / "remote" / "togo" / "ToGoActivity.kt"
+          ).exists():
+              togo_applied = True
+              print("ToGo sources found in the merged project.")
 
           if not togo_applied:
               raise SystemExit(
