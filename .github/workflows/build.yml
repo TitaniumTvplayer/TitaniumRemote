@@ -20,7 +20,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Unpack the base project first, then the patches by version number in the file name (v2_9_46 after v2_9_45), then by commit time.
+      # Unpack the base project first, then patches by version and commit time.
       - name: Unpack all zips in correct order
         run: |
           python3 - <<'PY'
@@ -28,6 +28,7 @@ jobs:
           import zipfile
           import tempfile
           import shutil
+          import re
           from pathlib import Path, PurePosixPath
 
           root = Path("src")
@@ -63,7 +64,6 @@ jobs:
 
               category = 0 if has_settings else 1
 
-              import re
               m = re.search(r"v(\d+)_(\d+)_(\d+)", p.name)
               version = tuple(int(g) for g in m.groups()) if m else (0, 0, 0)
 
@@ -73,6 +73,8 @@ jobs:
 
           if not archives:
               raise SystemExit("ERROR: No tracked ZIP files found.")
+
+          togo_applied = False
 
           for category, version, timestamp, name in archives:
               print("Applying ZIP:", name)
@@ -85,22 +87,74 @@ jobs:
                           path = PurePosixPath(info.filename)
 
                           if path.is_absolute() or ".." in path.parts:
-                              raise SystemExit("Unsafe ZIP path: " + info.filename)
+                              raise SystemExit(
+                                  "Unsafe ZIP path: " + info.filename
+                              )
 
                       z.extractall(temp)
 
-                  names = [
-                      n for n in zipfile.ZipFile(name).namelist()
-                      if not n.endswith("/")
-                  ]
+                  with zipfile.ZipFile(name) as z:
+                      names = [
+                          n for n in z.namelist()
+                          if not n.endswith("/")
+                      ]
 
                   paths = [PurePosixPath(n) for n in names]
 
+                  # Handle Titanium ToGo source ZIPs.
+                  # Their files must be copied into the Android app source.
+                  togo_main = next(
+                      (
+                          p for p in paths
+                          if len(p.parts) >= 3
+                          and p.parts[:3] == ("togo", "src", "main")
+                      ),
+                      None
+                  )
+
+                  if togo_main:
+                      source = temp / "togo" / "src" / "main"
+                      destination = root / "app" / "src" / "main"
+
+                      if not source.is_dir():
+                          raise SystemExit(
+                              "ERROR: ToGo source directory not found."
+                          )
+
+                      java_files = list(source.rglob("*.kt")) + list(
+                          source.rglob("*.java")
+                      )
+
+                      if not java_files:
+                          raise SystemExit(
+                              "ERROR: ToGo archive contains no Kotlin/Java files."
+                          )
+
+                      destination.mkdir(parents=True, exist_ok=True)
+
+                      shutil.copytree(
+                          source,
+                          destination,
+                          dirs_exist_ok=True
+                      )
+
+                      togo_applied = True
+
+                      print("ToGo source applied successfully.")
+                      print("Source:", source)
+                      print("Destination:", destination)
+                      print("Source files:", len(java_files))
+
+                      continue
+
                   settings = next(
-                      (p for p in paths if p.name in (
-                          "settings.gradle",
-                          "settings.gradle.kts"
-                      )),
+                      (
+                          p for p in paths
+                          if p.name in (
+                              "settings.gradle",
+                              "settings.gradle.kts"
+                          )
+                      ),
                       None
                   )
 
@@ -121,25 +175,45 @@ jobs:
                       )
 
                       if app_file is None:
-                          print("Skipping ZIP without Android project:", name)
+                          print(
+                              "Skipping ZIP without Android project:",
+                              name
+                          )
                           continue
 
-                      prefix = app_file.parts[:app_file.parts.index("app")]
+                      prefix = app_file.parts[
+                          :app_file.parts.index("app")
+                      ]
 
                   source = temp.joinpath(*prefix)
 
                   if not source.is_dir():
-                      raise SystemExit("Cannot locate ZIP root: " + name)
+                      raise SystemExit(
+                          "Cannot locate ZIP root: " + name
+                      )
 
-                  shutil.copytree(source, root, dirs_exist_ok=True)
+                  shutil.copytree(
+                      source,
+                      root,
+                      dirs_exist_ok=True
+                  )
 
           if not (
               (root / "settings.gradle").exists()
               or (root / "settings.gradle.kts").exists()
           ):
-              raise SystemExit("ERROR: Full Android project not found.")
+              raise SystemExit(
+                  "ERROR: Full Android project not found."
+              )
 
-          print("All ZIP files applied successfully.")
+          if not togo_applied:
+              print(
+                  "WARNING: No ToGo source ZIP detected in this build."
+              )
+          else:
+              print("ToGo integration verification passed.")
+
+          print("All ZIP files processed successfully.")
           PY
 
       # Verify subtitle source files and language property.
@@ -180,15 +254,22 @@ jobs:
           )
 
           if not match:
-              raise SystemExit("ERROR: SubDl.Sub class not found.")
+              raise SystemExit(
+                  "ERROR: SubDl.Sub class not found."
+              )
 
-          if not re.search(r'\bval\s+lang\s*:', match.group(1)):
+          if not re.search(
+              r'\bval\s+lang\s*:',
+              match.group(1)
+          ):
               raise SystemExit(
                   "ERROR: SubDl.Sub does not contain val lang."
               )
 
           if ".lang" in player:
-              print("OK: PlayerActivity language references found.")
+              print(
+                  "OK: PlayerActivity language references found."
+              )
 
           print("Subtitle language validation passed.")
           PY
@@ -313,12 +394,43 @@ jobs:
           grep -nE "PlayerActivity|ToGo|usesCleartextTraffic|INTERNET" \
             src/app/src/main/AndroidManifest.xml
 
+      - name: Verify ToGo integration
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("src/app/src/main")
+
+          if not root.exists():
+              raise SystemExit("ERROR: Android app source directory missing.")
+
+          files = list(root.rglob("*.kt")) + list(root.rglob("*.java"))
+
+          togo_files = [
+              p for p in files
+              if "togo" in str(p).lower()
+          ]
+
+          print("Total source files:", len(files))
+          print("ToGo source files:", len(togo_files))
+
+          for p in togo_files:
+              print("ToGo:", p)
+
+          if not togo_files:
+              raise SystemExit(
+                  "ERROR: No ToGo source files reached the Android app."
+              )
+
+          print("ToGo source verification passed.")
+          PY
+
       - name: Show Android config
         run: |
           grep -nE "compileSdk|minSdk|targetSdk|namespace|minifyEnabled|isMinifyEnabled" \
             src/app/build.gradle* || true
 
-      # Source files exactly as merged from all zips (latest version of every file), to download from the run page.
+      # Upload merged source files for inspection.
       - name: Upload merged sources
         uses: actions/upload-artifact@v4
         with:
@@ -327,7 +439,7 @@ jobs:
             src/app/src/main/java
             src/app/src/main/AndroidManifest.xml
             src/app/build.gradle*
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 14
 
       - uses: actions/setup-java@v4
@@ -349,7 +461,7 @@ jobs:
         working-directory: src
         run: gradle assembleRelease --no-daemon
 
-      # Name the APK after the release ("TitaniumRemote Release N" -> TitaniumRemote-Release-N.apk).
+      # Name the APK after the release.
       - name: Rename APK
         run: |
           cp src/app/build/outputs/apk/release/app-release.apk \
